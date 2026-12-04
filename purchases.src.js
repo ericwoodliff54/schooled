@@ -19,23 +19,6 @@ const ready = new Promise((r) => { readyResolve = r; });
 let paywallEl = null;
 let busy = false;
 
-// TEMPORARY DIAGNOSTIC: shows a small status box at the bottom of the screen. Set DEBUG to false (or remove) before the final release.
-const DEBUG = false;
-const dbgLines = [];
-let dbgEl = null;
-function dbg(m) {
-  if (!DEBUG) return;
-  dbgLines.push(m);
-  try {
-    if (!dbgEl) {
-      dbgEl = document.createElement('div');
-      dbgEl.style.cssText = 'position:fixed;left:6px;right:6px;bottom:6px;z-index:100000;background:rgba(0,0,0,.85);color:#9f9;font:11px/1.35 monospace;padding:8px;border-radius:8px;max-height:40vh;overflow:auto;white-space:pre-wrap';
-      dbgEl.addEventListener('click', () => { dbgEl.remove(); dbgEl = null; });
-      document.body.appendChild(dbgEl);
-    }
-    dbgEl.textContent = 'RC debug (tap to hide)\n' + dbgLines.join('\n');
-  } catch (e) { /* ignore */ }
-}
 function errText(e) { try { return (e && (e.message || e.code)) ? String(e.message || '') + ' ' + String(e.code || '') : JSON.stringify(e); } catch (x) { return String(e); } }
 
 function isActive(info) { return !!(info && info.entitlements && info.entitlements.active && info.entitlements.active[ENTITLEMENT]); }
@@ -96,7 +79,7 @@ async function showPaywall() {
   paywallEl.innerHTML = '<div class="in"><h1>Keep your tank healthy</h1><p class="sub">Schooled’s AI fish ID, water-strip reads, Dream Tank and tank Q&amp;A.</p>' +
     '<ul><li>Fish Check: snap a photo, get the species and care</li><li>Water-test strip reads</li><li>Dream Tank pictures of your future tank</li><li>Ask Schooled anything about your tank</li></ul>' +
     '<div id="sch-plans"><p class="sub">Loading prices…</p></div><div class="err" id="sch-err"></div>' +
-    '<button class="go" id="sch-go" disabled>Continue</button><div style="text-align:center"><button class="link" id="sch-restore">Restore purchases</button></div>' +
+    '<button class="go" id="sch-go" disabled>Continue</button><div style="text-align:center"><button class="link" id="sch-restore">Restore purchases</button>' + (platform === 'android' ? ' <button class="link" id="sch-redeem">Have a promo code?</button>' : '') + '</div>' +
     '<div class="fine" id="sch-fine"></div></div>';
   document.body.appendChild(paywallEl);
   const err = (m) => { const e = document.getElementById('sch-err'); if (e) e.textContent = m || ''; };
@@ -105,7 +88,9 @@ async function showPaywall() {
   let fineFor = () => {};
   function withTimeout(promise, ms) { return Promise.race([promise, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), ms))]); }
   function setGo(p) { const go = document.getElementById('sch-go'); if (!go) return; failed = false; go.disabled = false; go.textContent = pkgInfo(p).free ? 'Start 3-day free trial' : 'Subscribe'; }
-  async function loadPlans() {
+  let attempts = 0;
+  async function loadPlans(manual) {
+    if (manual) attempts = 0;
     const box = document.getElementById('sch-plans');
     if (!box) return;
     box.innerHTML = '<p class="sub">Loading prices…</p>';
@@ -136,8 +121,10 @@ async function showPaywall() {
       };
       fineFor(chosen || pk[0]);
     } catch (e) {
+      attempts += 1;
+      if (attempts < 3) { setTimeout(loadPlans, 2500 * attempts); return; } // Play Billing is sometimes not ready right after install
       failed = true;
-      box.innerHTML = '<p class="sub">Prices could not be loaded. Check your connection and that Google Play is signed in, then try again.</p>';
+      box.innerHTML = '<p class="sub">Prices could not be loaded. Check your connection and that Google Play is signed in, then try again.</p><p class="sub" style="font-size:11px;opacity:.55">' + String(errText(e)).replace(/[<>&]/g, '').slice(0, 120) + '</p>';
       const g = document.getElementById('sch-go');
       if (g) { g.disabled = false; g.textContent = 'Try again'; }
     }
@@ -145,7 +132,7 @@ async function showPaywall() {
   // Wire the buttons first, so they respond even while prices are still loading.
   document.getElementById('sch-go').onclick = async () => {
     if (busy) return;
-    if (failed || !chosen) { err(''); loadPlans(); return; }
+    if (failed || !chosen) { err(''); loadPlans(true); return; }
     busy = true; err('');
     const go = document.getElementById('sch-go'); go.disabled = true;
     try {
@@ -164,6 +151,8 @@ async function showPaywall() {
     } catch (e) { err('Restore did not work. Try again.'); }
     busy = false;
   };
+  const redeem = document.getElementById('sch-redeem');
+  if (redeem) redeem.onclick = () => { window.open('https://play.google.com/redeem', '_blank'); };
   await loadPlans();
 }
 function closePaywall() { if (paywallEl) { paywallEl.remove(); paywallEl = null; } }
@@ -176,25 +165,19 @@ async function verify() {
 }
 
 async function start() {
-  dbg('start: native=' + Capacitor.isNativePlatform() + ' platform=' + platform + ' key=' + (apiKey ? apiKey.slice(0, 5) + '...' : 'none') + ' configured=' + configured);
-  if (!configured) { dbg('NOT configured, so no paywall'); readyResolve(); return; }
+  if (!configured) { readyResolve(); return; }
   try {
     await Purchases.configure({ apiKey });
-    dbg('configure ok');
     appUserId = (await Purchases.getAppUserID()).appUserID || '';
-    dbg('user ' + appUserId.slice(-8));
     readyResolve();
     await Purchases.addCustomerInfoUpdateListener((info) => { if (isActive(info)) closePaywall(); else showPaywall(); });
-    dbg('listener ok');
     let { customerInfo } = await Purchases.getCustomerInfo();
-    dbg('customerInfo ok, active=' + isActive(customerInfo));
     if (!isActive(customerInfo)) {
       // The first answer can be an out-of-date cached one, so ask RevenueCat again before showing the paywall.
       try { await Purchases.invalidateCustomerInfoCache(); } catch (e) {}
       try { customerInfo = (await Purchases.getCustomerInfo()).customerInfo; } catch (e) {}
     }
-    dbg('after refresh active=' + isActive(customerInfo));
-    if (!isActive(customerInfo)) { dbg('calling showPaywall'); showPaywall(); setTimeout(() => dbg('paywall on screen=' + !!document.getElementById('sch-paywall')), 800); }
+    if (!isActive(customerInfo)) showPaywall();
     else verify().catch(() => { /* offline: keep what is showing */ });
     // Re-check when the app comes back to the foreground, and close the paywall if they are subscribed.
     App.addListener('appStateChange', async ({ isActive: foreground }) => {
@@ -202,7 +185,7 @@ async function start() {
       if (busy) return; // a purchase sheet is open
       try { await verify(); } catch (e) { /* keep whatever is showing */ }
     });
-  } catch (e) { dbg('ERROR in start: ' + errText(e)); readyResolve(); /* no paywall on an error; the worker's 402 shows it if they really are not subscribed */ }
+  } catch (e) { readyResolve(); /* no paywall on an error; the worker's 402 shows it if they really are not subscribed */ }
 }
 // Opens the store's own subscription page. The RevenueCat Capacitor plugin has no built-in call for this, so use its management link, or the store's standard address.
 async function manageSubscription() {
