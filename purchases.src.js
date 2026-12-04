@@ -18,8 +18,14 @@ let readyResolve;
 const ready = new Promise((r) => { readyResolve = r; });
 let paywallEl = null;
 let busy = false;
+let configOk = false;
+// Configure RevenueCat once; safe to call again (the paywall's Try again does) if the first attempt failed.
+async function ensureConfigured() {
+  if (configOk) return;
+  await Purchases.configure({ apiKey });
+  configOk = true;
+}
 
-function errText(e) { try { return (e && (e.message || e.code)) ? String(e.message || '') + ' ' + String(e.code || '') : JSON.stringify(e); } catch (x) { return String(e); } }
 
 function isActive(info) { return !!(info && info.entitlements && info.entitlements.active && info.entitlements.active[ENTITLEMENT]); }
 function workerUrl() { try { return typeof WORKER_URL === 'string' ? WORKER_URL : ''; } catch (e) { return ''; } }
@@ -62,6 +68,8 @@ const css = `
 #sch-paywall .link{background:none;border:0;color:#fff;opacity:.85;text-decoration:underline;font:inherit;font-size:14px;padding:8px;cursor:pointer}
 #sch-paywall .fine{font-size:12px;opacity:.7;text-align:center;line-height:1.4;margin-top:6px}
 #sch-paywall .fine a{color:#fff}
+#sch-paywall .spin{width:26px;height:26px;margin:4px auto 10px;border:3px solid rgba(255,255,255,.25);border-top-color:#fff;border-radius:50%;animation:sch-spin .8s linear infinite}
+@keyframes sch-spin{to{transform:rotate(360deg)}}
 #sch-paywall .err{color:#FFC9C9;text-align:center;font-size:14px;min-height:18px;margin:6px 0}
 `;
 
@@ -74,11 +82,14 @@ function pkgInfo(p) {
 
 async function showPaywall() {
   if (paywallEl || !configured) return;
+  // Wait for the startup configure to finish (or fail) before building the screen. Capped so the paywall never waits forever.
+  await Promise.race([ready, new Promise((r) => setTimeout(r, 6000))]);
+  if (paywallEl) return; // another call opened it while we waited
   const st = document.createElement('style'); st.textContent = css; document.head.appendChild(st);
   paywallEl = document.createElement('div'); paywallEl.id = 'sch-paywall';
   paywallEl.innerHTML = '<div class="in"><h1>Keep your tank healthy</h1><p class="sub">Schooled’s AI fish ID, water-strip reads, Dream Tank and tank Q&amp;A.</p>' +
     '<ul><li>Fish Check: snap a photo, get the species and care</li><li>Water-test strip reads</li><li>Dream Tank pictures of your future tank</li><li>Ask Schooled anything about your tank</li></ul>' +
-    '<div id="sch-plans"><p class="sub">Loading prices…</p></div><div class="err" id="sch-err"></div>' +
+    '<div id="sch-plans"><div class="spin" role="status" aria-label="Loading prices"></div><p class="sub">Loading prices…</p></div><div class="err" id="sch-err"></div>' +
     '<button class="go" id="sch-go" disabled>Continue</button><div style="text-align:center"><button class="link" id="sch-restore">Restore purchases</button>' + (platform === 'android' ? ' <button class="link" id="sch-redeem">Have a promo code?</button>' : '') + '</div>' +
     '<div class="fine" id="sch-fine"></div></div>';
   document.body.appendChild(paywallEl);
@@ -94,16 +105,17 @@ async function showPaywall() {
     if (manual) attempts = 0;
     const box = document.getElementById('sch-plans');
     if (!box) return;
-    box.innerHTML = '<p class="sub">Loading prices…</p>';
+    box.innerHTML = '<div class="spin" role="status" aria-label="Loading prices"></div><p class="sub">Loading prices…</p>';
     chosen = null;
     loading = true;
     const goBtn = document.getElementById('sch-go');
     if (goBtn) { goBtn.disabled = false; goBtn.textContent = 'Loading…'; } // stays tappable: a tap says it is still loading
     try {
-      const offerings = await withTimeout(Purchases.getOfferings(), 8000);
+      await withTimeout(ensureConfigured(), 6000);
+      const offerings = await withTimeout(Purchases.getOfferings(), 6000);
       const cur = offerings.current;
-      const pk = ((cur && cur.availablePackages) || []).slice();
-      if (!pk.length) throw new Error('no packages');
+      const pk = ((cur && cur.availablePackages) || []).filter((x) => x && x.product && x.product.priceString);
+      if (!pk.length) throw new Error('no packages with prices'); // also covers a null current offering
       pk.sort((a, b) => (a.packageType === 'ANNUAL' ? -1 : 0) - (b.packageType === 'ANNUAL' ? -1 : 0));
       box.innerHTML = '';
       loading = false; err('');
@@ -125,12 +137,12 @@ async function showPaywall() {
       fineFor(chosen || pk[0]);
     } catch (e) {
       attempts += 1;
-      if (attempts < 2) { setTimeout(loadPlans, 2000); return; } // Play Billing is sometimes not ready right after install
+      if (attempts < 3) { setTimeout(loadPlans, 1500); return; } // Play Billing is sometimes not ready right after install
       loading = false;
       failed = true;
-      box.innerHTML = '<p class="sub">Prices could not be loaded. Check your connection and that Google Play is signed in, then try again.</p><p class="sub" style="font-size:11px;opacity:.55">' + String(errText(e)).replace(/[<>&]/g, '').slice(0, 120) + '</p>';
+      box.innerHTML = '<p class="sub"><b>Store prices unavailable</b><br>Check your connection and that Google Play is signed in.</p>';
       const g = document.getElementById('sch-go');
-      if (g) { g.disabled = false; g.textContent = 'Try again'; }
+      if (g) { g.disabled = false; g.textContent = 'Tap to retry'; }
     }
   }
   // Wire the buttons first, so they respond even while prices are still loading.
@@ -172,7 +184,7 @@ async function verify() {
 async function start() {
   if (!configured) { readyResolve(); return; }
   try {
-    await Purchases.configure({ apiKey });
+    await ensureConfigured();
     appUserId = (await Purchases.getAppUserID()).appUserID || '';
     readyResolve();
     await Purchases.addCustomerInfoUpdateListener((info) => { if (isActive(info)) closePaywall(); else showPaywall(); });
