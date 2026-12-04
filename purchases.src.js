@@ -89,21 +89,24 @@ async function showPaywall() {
   function withTimeout(promise, ms) { return Promise.race([promise, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), ms))]); }
   function setGo(p) { const go = document.getElementById('sch-go'); if (!go) return; failed = false; go.disabled = false; go.textContent = pkgInfo(p).free ? 'Start 3-day free trial' : 'Subscribe'; }
   let attempts = 0;
+  let loading = false;
   async function loadPlans(manual) {
     if (manual) attempts = 0;
     const box = document.getElementById('sch-plans');
     if (!box) return;
     box.innerHTML = '<p class="sub">Loading prices…</p>';
     chosen = null;
+    loading = true;
     const goBtn = document.getElementById('sch-go');
-    if (goBtn) { goBtn.disabled = true; goBtn.textContent = 'Loading…'; }
+    if (goBtn) { goBtn.disabled = false; goBtn.textContent = 'Loading…'; } // stays tappable: a tap says it is still loading
     try {
-      const offerings = await withTimeout(Purchases.getOfferings(), 12000);
+      const offerings = await withTimeout(Purchases.getOfferings(), 8000);
       const cur = offerings.current;
       const pk = ((cur && cur.availablePackages) || []).slice();
       if (!pk.length) throw new Error('no packages');
       pk.sort((a, b) => (a.packageType === 'ANNUAL' ? -1 : 0) - (b.packageType === 'ANNUAL' ? -1 : 0));
       box.innerHTML = '';
+      loading = false; err('');
       pk.forEach((p, i) => {
         const info = pkgInfo(p);
         const annual = p.packageType === 'ANNUAL';
@@ -122,7 +125,8 @@ async function showPaywall() {
       fineFor(chosen || pk[0]);
     } catch (e) {
       attempts += 1;
-      if (attempts < 3) { setTimeout(loadPlans, 2500 * attempts); return; } // Play Billing is sometimes not ready right after install
+      if (attempts < 2) { setTimeout(loadPlans, 2000); return; } // Play Billing is sometimes not ready right after install
+      loading = false;
       failed = true;
       box.innerHTML = '<p class="sub">Prices could not be loaded. Check your connection and that Google Play is signed in, then try again.</p><p class="sub" style="font-size:11px;opacity:.55">' + String(errText(e)).replace(/[<>&]/g, '').slice(0, 120) + '</p>';
       const g = document.getElementById('sch-go');
@@ -132,6 +136,7 @@ async function showPaywall() {
   // Wire the buttons first, so they respond even while prices are still loading.
   document.getElementById('sch-go').onclick = async () => {
     if (busy) return;
+    if (loading) { err('Still loading prices, one moment…'); return; }
     if (failed || !chosen) { err(''); loadPlans(true); return; }
     busy = true; err('');
     const go = document.getElementById('sch-go'); go.disabled = true;
