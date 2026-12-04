@@ -2087,7 +2087,15 @@ function askAiConsent(first) {
   });
 }
 // Asked once, the first time the app opens, so permission is part of setup. Later AI features ask again only if the answer was Not now.
-setTimeout(() => { if (aiState() === '' && !document.querySelector('[aria-label="Allow AI features"]')) askAiConsent(true); }, 3200);
+// Wait until the subscription screen is gone so the permission sheet is never hidden behind it.
+(function scheduleAiConsent() {
+  const tryAsk = () => {
+    if (aiState() !== '' || document.querySelector('[aria-label="Allow AI features"]')) return;
+    if (document.getElementById('sch-paywall')) { setTimeout(tryAsk, 1500); return; }
+    askAiConsent(true);
+  };
+  setTimeout(tryAsk, 3200);
+})();
 async function ensureAi() {
   if (aiState() === 'yes') return true;
   return askAiConsent();

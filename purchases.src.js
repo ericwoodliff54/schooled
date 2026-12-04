@@ -82,13 +82,18 @@ async function showPaywall() {
   document.body.appendChild(paywallEl);
   const err = (m) => { const e = document.getElementById('sch-err'); if (e) e.textContent = m || ''; };
   let chosen = null;
-  function setGo(p) { const go = document.getElementById('sch-go'); if (!go) return; go.disabled = false; go.textContent = pkgInfo(p).free ? 'Start 3-day free trial' : 'Subscribe'; }
+  let failed = false;
+  function withTimeout(promise, ms) { return Promise.race([promise, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), ms))]); }
+  function setGo(p) { const go = document.getElementById('sch-go'); if (!go) return; failed = false; go.disabled = false; go.textContent = pkgInfo(p).free ? 'Start 3-day free trial' : 'Subscribe'; }
   async function loadPlans() {
     const box = document.getElementById('sch-plans');
     if (!box) return;
     box.innerHTML = '<p class="sub">Loading prices…</p>';
+    chosen = null;
+    const goBtn = document.getElementById('sch-go');
+    if (goBtn) { goBtn.disabled = true; goBtn.textContent = 'Loading…'; }
     try {
-      const offerings = await Purchases.getOfferings();
+      const offerings = await withTimeout(Purchases.getOfferings(), 12000);
       const cur = offerings.current;
       const pk = ((cur && cur.availablePackages) || []).slice();
       if (!pk.length) throw new Error('no packages');
@@ -107,13 +112,17 @@ async function showPaywall() {
       const first = pkgInfo(pk[0]);
       fine.innerHTML = (first.free ? 'Free for 3 days, then ' : '') + 'renews automatically at the price shown until you cancel. Cancel any time in your ' + (platform === 'ios' ? 'Apple ID' : 'Google Play') + ' subscription settings, at least 24 hours before the period ends. Payment is charged to your ' + (platform === 'ios' ? 'Apple ID' : 'Google Play') + ' account.<br>Fair-use monthly limits apply to the AI features (about ' + LIMITS_TEXT + ').<br><a href="' + TERMS_URL + '" target="_blank" rel="noopener">Terms</a> · <a href="' + PRIVACY_URL + '" target="_blank" rel="noopener">Privacy</a>';
     } catch (e) {
-      box.innerHTML = '<p class="sub">Prices could not be loaded. Check your connection and try again.</p><button class="link" id="sch-retry">Try again</button>';
-      const r = document.getElementById('sch-retry'); if (r) r.onclick = loadPlans;
+      failed = true;
+      box.innerHTML = '<p class="sub">Prices could not be loaded. Check your connection and that Google Play is signed in, then try again.</p>';
+      const g = document.getElementById('sch-go');
+      if (g) { g.disabled = false; g.textContent = 'Try again'; }
     }
   }
-  await loadPlans();
+  // Wire the buttons first, so they respond even while prices are still loading.
   document.getElementById('sch-go').onclick = async () => {
-    if (!chosen || busy) return; busy = true; err('');
+    if (busy) return;
+    if (failed || !chosen) { err(''); loadPlans(); return; }
+    busy = true; err('');
     const go = document.getElementById('sch-go'); go.disabled = true;
     try {
       const r = await Purchases.purchasePackage({ aPackage: chosen });
@@ -124,13 +133,14 @@ async function showPaywall() {
     busy = false; go.disabled = false;
   };
   document.getElementById('sch-restore').onclick = async () => {
-    if (busy) return; busy = true; err('');
+    if (busy) return; busy = true; err('Checking…');
     try {
-      const r = await Purchases.restorePurchases();
+      const r = await withTimeout(Purchases.restorePurchases(), 15000);
       if (isActive(r.customerInfo)) closePaywall(); else err('No active subscription was found for this store account.');
     } catch (e) { err('Restore did not work. Try again.'); }
     busy = false;
   };
+  await loadPlans();
 }
 function closePaywall() { if (paywallEl) { paywallEl.remove(); paywallEl = null; } }
 
